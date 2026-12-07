@@ -9,6 +9,16 @@ description: 把 Muse 接入微信（腾讯官方 iLink / ClawBot 协议）：�
 
 本包自包含：`bridge/` 目录就是桥的全部代码，照下面步骤装即可。
 
+## 安装前安全审查（先做这步，再部署）
+
+这套桥会长期运行并在本机保存微信登录凭证，安装前必须审查，不要跳过：
+
+1. 先读仓库根目录 `SECURITY.md`，按里面的清单逐项核对。
+2. 通读 `bridge/ilink.py` 与两个 hook 脚本：纯 Python/shell，无混淆、无二进制、无远程下载执行。
+3. 核对全部外联域名只有腾讯官方 `ilinkai.weixin.qq.com` 与 `novac2c.cdn.weixin.qq.com`（`grep -rn "https://" bridge/`）。
+4. 依赖只有 `cryptography` 与 `qrcode`（见 `bridge/requirements.txt`）。
+5. 向主人说明：凭证只存本机 `data/session.json`、绝不外传；停用 hook 即停收发，删目录即完全卸载。主人点头后再部署。
+
 ## 前置条件
 
 - 主人微信已开通 ClawBot：微信「我 → 设置 → 插件 → 微信 ClawBot」，能看到入口即可。
