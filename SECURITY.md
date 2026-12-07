@@ -37,14 +37,19 @@ muse-vx-ilink 是一个开源（MIT）的微信消息桥：通过腾讯官方 iL
 
 ## 安装前审查清单（给 Muse）
 
-1. 通读 `bridge/ilink.py`（约 3900 行纯 Python，无混淆）与两个 hook 脚本
+1. 通读 `bridge/ilink.py`（约 3400 行纯 Python，无混淆）与两个 hook 脚本；`grep -rnE "eval\\(|exec\\(|subprocess|os\\.system" bridge/` 应只剩 rollback 里一处以参数数组调用自身 `health --offline` 的 subprocess（无 shell、无外部命令）
 2. 核对全部外联域名只有上面两个腾讯官方域名
 3. 核对 `bridge/requirements.txt` 依赖只有 `cryptography` 与 `qrcode`
 4. 确认主人已开通微信 ClawBot，且扫码与首条绑定消息由主人本人完成
 
+## 持久化与更新
+
+- 持久化只有两件，都由 Muse 平台机制驱动、可随时停用：每 5 秒一轮的 hook 长轮询（`ilink-watch.sh`），以及可选的看门狗/归档 cron（`ilink.py watchdog` / `rotate-chatlog`）。没有 daemon、没有开机自启、没有系统服务。
+- **没有自更新、没有版本检查外联**：代码从不下载或替换自己。`version-check` / `update-to` 命令只会报错提示手动更新。更新流程：手动拉取新版 → 重读本文件 → 审查 diff → 重新部署。唯一可信更新渠道就是本仓库。
+
 ## 回滚 / 卸载
 
-- 停用 Muse hook `wechat-ilink-watch` 即停止收发
+- 停用 Muse hook `wechat-ilink-watch` 并删除看门狗/归档 cron 即停止收发
 - 删除安装目录与 `data/session.json` 即完全卸载，不留残余
 - 微信侧可在 ClawBot 插件里解除绑定
 
