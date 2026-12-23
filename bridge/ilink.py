@@ -615,6 +615,26 @@ def save_seen(ids, keep=SEEN_CAP):
     _atomic_write(SEEN_FILE, lambda f: json.dump(ids[-keep:], f))
 
 
+def load_contacts():
+    """Contacts cache: from_user_id -> {context_token, updated_at}.
+
+    A missing or corrupt file degrades to {} instead of crashing;
+    callers guard writes with _json_file_readable so a corrupt file
+    is left in place rather than overwritten."""
+    try:
+        with open(CONTACTS_FILE) as f:
+            data = json.load(f)
+        return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
+
+
+def save_contacts(contacts):
+    os.makedirs(BRIDGE, exist_ok=True)
+    _atomic_write(CONTACTS_FILE,
+                  lambda f: json.dump(contacts, f, ensure_ascii=False))
+
+
 def filter_seen(raw_msgs):
     """Split raw msgs into (kept, new_ids) by message_id — READ ONLY.
 
