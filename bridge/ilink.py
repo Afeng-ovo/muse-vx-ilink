@@ -345,8 +345,18 @@ def cmd_prune_media(max_age_days=MEDIA_PRUNE_MAX_AGE_DAYS,
 # commands remain as explicit no-ops so old cron lines fail loudly
 # instead of silently fetching code.
 VERSION = "1.4.0"
-# iLink protocol channel version declared to the server.
+# iLink protocol channel version declared to the server. Per Tencent's
+# protocol doc (Tencent/openclaw-weixin docs/protocol_zh_CN.md), the
+# backend parses only the first three numeric segments; third-party
+# hosts append their own identity as a suffix instead of impersonating
+# a bare plugin version, and declare bot_agent for log attribution.
 CHANNEL_VERSION = "2.4.10"
+BOT_AGENT = "muse-vx-ilink/" + VERSION
+
+
+def _base_info():
+    return {"channel_version": CHANNEL_VERSION + "/" + BOT_AGENT,
+            "bot_agent": BOT_AGENT}
 HOOK_SCRIPT_FILES = ("ilink-watch.sh", "ilink-warm-wait.sh")
 # Watchdog default: the hook runs every ~5s, so a heartbeat older than
 # 30 minutes means ~360 missed runs — a near-zero false-positive
@@ -957,7 +967,7 @@ def cmd_bind(wait_secs=BIND_DEFAULT_SECONDS):
             try:
                 data = api("POST", "ilink/bot/getupdates",
                            {"get_updates_buf": buf,
-                            "base_info": {"channel_version": CHANNEL_VERSION}},
+                            "base_info": _base_info()},
                            token=token, timeout=40)
             except Exception as e:
                 print(f"BIND_ERROR:{e}", file=sys.stderr, flush=True)
@@ -1173,11 +1183,18 @@ def cmd_login(qrcode, wait_secs=300):
                 return 0
             time.sleep(2)
             continue
-        if (status in ("need_verify", "verify", "verify_code")
+        # Official protocol: any status containing "need_verifycode"
+        # (incl. "confirmed_but_need_verifycode") asks for the PIN shown
+        # on the phone; the code rides on the NEXT poll. Keep the older
+        # guessed spellings as defensive fallbacks.
+        if (isinstance(status, str) and "need_verifycode" in status
+                or status in ("need_verify", "verify", "verify_code")
                 or st.get("verify_url") or st.get("need_verify_code")):
             if st.get("verify_url"):
                 print(f"VERIFY_URL:{st['verify_url']}", flush=True)
-            if st.get("need_verify_code") or status == "verify_code":
+            if (st.get("need_verify_code") or status == "verify_code"
+                    or (isinstance(status, str)
+                        and "need_verifycode" in status)):
                 try:
                     print("VERIFY_CODE_REQUIRED: type the code and press Enter",
                           flush=True)
@@ -1187,7 +1204,10 @@ def cmd_login(qrcode, wait_secs=300):
                 verify_code = code or None
             time.sleep(2)
             continue
-        if status == "expired":
+        if status in ("expired", "verify_code_blocked"):
+            # Blocked PIN: clear the stale code so the refreshed QR
+            # starts clean (official protocol doc, PIN polling rules).
+            verify_code = None
             if refreshes >= 3:
                 print("LOGIN_FAILED:expired")
                 return 1
@@ -1271,7 +1291,7 @@ def cmd_poll():
     buf = s.get("cursor", "")
     try:
         data = api("POST", "ilink/bot/getupdates",
-                   {"get_updates_buf": buf, "base_info": {"channel_version": CHANNEL_VERSION}},
+                   {"get_updates_buf": buf, "base_info": _base_info()},
                    token=token, timeout=40)
     except Exception as e:
         print(f"POLL_ERROR:{e}")
@@ -1502,7 +1522,7 @@ def _send_raw(to_user_id, context_token, text, token, client_id=None):
             "message_state": 2,
             "item_list": [{"type": 1, "text_item": {"text": text}}],
         },
-        "base_info": {"channel_version": CHANNEL_VERSION},
+        "base_info": _base_info(),
     }
     if context_token:
         body["msg"]["context_token"] = context_token
@@ -2047,7 +2067,7 @@ def cmd_send(to_user_id, context_token, text, key=None):
             "message_state": 2,
             "item_list": [{"type": 1, "text_item": {"text": text}}],
         },
-        "base_info": {"channel_version": CHANNEL_VERSION},
+        "base_info": _base_info(),
     }
     if context_token:
         # L15: align with _send_raw, which only sends a truthy
@@ -2112,7 +2132,7 @@ def _typing_ticket(to_user_id, token, force=False):
         return None
     data = api("POST", "ilink/bot/getconfig",
                {"ilink_user_id": to_user_id, "context_token": ctx,
-                "base_info": {"channel_version": CHANNEL_VERSION}},
+                "base_info": _base_info()},
                token=token, timeout=20)
     ticket = data.get("typing_ticket")
     if ticket:
@@ -2143,7 +2163,7 @@ def cmd_typing(to_user_id, status_word):
         data = api("POST", "ilink/bot/sendtyping",
                    {"ilink_user_id": to_user_id, "typing_ticket": ticket,
                     "status": status,
-                    "base_info": {"channel_version": CHANNEL_VERSION}},
+                    "base_info": _base_info()},
                    token=token, timeout=20)
         if data.get("ret", 0) != 0:
             # ticket 可能已失效，强制刷新后重试一次；刷新仍无票据时
@@ -2155,7 +2175,7 @@ def cmd_typing(to_user_id, status_word):
             data = api("POST", "ilink/bot/sendtyping",
                        {"ilink_user_id": to_user_id, "typing_ticket": ticket,
                         "status": status,
-                        "base_info": {"channel_version": CHANNEL_VERSION}},
+                        "base_info": _base_info()},
                        token=token, timeout=20)
             if data.get("ret", 0) != 0:
                 print(f"TYPING_FAILED:{str(data)[:200]}")
@@ -2189,7 +2209,7 @@ def _send_item_raw(to_user_id, context_token, item, token, client_id=None):
             "message_state": 2,
             "item_list": [item],
         },
-        "base_info": {"channel_version": CHANNEL_VERSION},
+        "base_info": _base_info(),
     }
     if context_token:
         body["msg"]["context_token"] = context_token
@@ -2219,7 +2239,7 @@ def _upload_media(to_user_id, data, media_type, token):
         "filesize": len(ciphertext),
         "aeskey": aeskey_hex,
         "no_need_thumb": True,
-        "base_info": {"channel_version": CHANNEL_VERSION},
+        "base_info": _base_info(),
     }
     r = api("POST", "ilink/bot/getuploadurl", body, token=token, timeout=20)
     upload_param = r.get("upload_param")
@@ -2583,7 +2603,7 @@ def cmd_health(offline=False):
             try:
                 data = api("POST", "ilink/bot/getconfig",
                            {"ilink_user_id": owner, "context_token": ctx,
-                            "base_info": {"channel_version": CHANNEL_VERSION}},
+                            "base_info": _base_info()},
                            token=token, timeout=12)
                 if data.get("typing_ticket"):
                     lines.append("probe: token valid (getconfig OK)")
@@ -2753,7 +2773,7 @@ def cmd_smoke_test(no_send=False, to_user_id=None):
             try:
                 data = api("POST", "ilink/bot/getconfig",
                            {"ilink_user_id": target, "context_token": ctx,
-                            "base_info": {"channel_version": CHANNEL_VERSION}},
+                            "base_info": _base_info()},
                            token=token, timeout=12)
             except Exception as e:
                 _check("login", "FAIL", f"probe failed: {type(e).__name__}")
