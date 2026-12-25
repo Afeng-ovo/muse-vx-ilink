@@ -1038,18 +1038,24 @@ def cmd_bind(wait_secs=BIND_DEFAULT_SECONDS):
 
 def headers(token=None):
     uin = str(random.randint(0, 0xFFFFFFFF))
+    # iLink-App-ClientVersion: plugin version encoded 0x00MMNNPP as a
+    # decimal string (official protocol doc, request headers).
+    _v = [int(x) for x in CHANNEL_VERSION.split(".")]
+    client_version = str((_v[0] << 16) | (_v[1] << 8) | _v[2])
     h = {
         "Content-Type": "application/json",
         "AuthorizationType": "ilink_bot_token",
         "X-WECHAT-UIN": base64.b64encode(uin.encode()).decode(),
+        "iLink-App-Id": "bot",
+        "iLink-App-ClientVersion": client_version,
     }
     if token:
         h["Authorization"] = f"Bearer {token}"
     return h
 
 
-def api(method, path, body=None, token=None, timeout=40):
-    url = f"{BASE_URL}/{path}"
+def api(method, path, body=None, token=None, timeout=40, base=None):
+    url = f"{base or BASE_URL}/{path}"
     data = json.dumps(body).encode() if body is not None else None
     req = urllib.request.Request(url, data=data, headers=headers(token), method=method)
     with urllib.request.urlopen(req, timeout=timeout) as r:
@@ -1079,7 +1085,12 @@ def save_session(s):
 
 def _fetch_qrcode():
     """Fetch a fresh QR code. Returns the raw get_bot_qrcode response."""
-    return api("GET", "ilink/bot/get_bot_qrcode?bot_type=3")
+    # Official protocol: POST with local_token_list (recent local bot
+    # tokens, max 10, may be empty); no Authorization, no base_info.
+    sess = load_session()
+    tokens = [sess["bot_token"]] if sess.get("bot_token") else []
+    return api("POST", "ilink/bot/get_bot_qrcode?bot_type=3",
+               {"local_token_list": tokens})
 
 
 def _print_qrcode(data):
@@ -1111,7 +1122,15 @@ def _save_login_session(st):
     s["bot_token"] = st["bot_token"]
     s["baseurl"] = st.get("baseurl", "")
     s["login_at"] = int(time.time())
+    # Official protocol: the confirmed response carries ilink_user_id,
+    # the WeChat account that scanned. That account IS the owner (the
+    # bot is 1:1 bound to its creator), so record it as the allowlist
+    # directly instead of opening a first-sender-wins bind window.
+    if st.get("ilink_user_id"):
+        s["ilink_user_id"] = st["ilink_user_id"]
     save_session(s)
+    if st.get("ilink_user_id"):
+        save_owner(st["ilink_user_id"])
 
 
 def _follow_login_redirect(redirect):
@@ -1148,12 +1167,13 @@ def cmd_login(qrcode, wait_secs=300):
     deadline = time.time() + wait_secs
     refreshes = 0
     verify_code = None
+    poll_base = None  # set from scaned_but_redirect's redirect_host
     while time.time() < deadline:
         try:
             url = f"ilink/bot/get_qrcode_status?qrcode={qrcode}"
             if verify_code:
                 url += f"&verify_code={verify_code}"
-            st = api("GET", url, timeout=35)
+            st = api("GET", url, timeout=35, base=poll_base)
         except Exception as e:
             print(f"STATUS_ERROR:{e}", flush=True)
             time.sleep(3)
@@ -1171,6 +1191,12 @@ def cmd_login(qrcode, wait_secs=300):
                 return 0
             print("LOGIN_FAILED:binded_no_token")
             return 1
+        if status == "scaned_but_redirect" and st.get("redirect_host"):
+            # Official protocol: keep polling the same QR status on
+            # https://<redirect_host> from here on.
+            poll_base = "https://" + st["redirect_host"].strip("/")
+            print(f"LOGIN_REDIRECT_HOST:{poll_base}", flush=True)
+            continue
         redirect = st.get("redirect") or st.get("redirect_url")
         if redirect:
             print(f"LOGIN_REDIRECT:{redirect}", flush=True)
